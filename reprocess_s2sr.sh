@@ -1,5 +1,5 @@
 
-for year in 2020 2019 2018 2017 2016;
+for year in 2025 2024 2023 2022 20212020 2019 2018 2017 2016;
 do
   for month in {01..12}; do
     # days in month (handles leap years)
