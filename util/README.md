@@ -26,7 +26,8 @@ Scripts that are run by hand (or by CI as a separate step). They are not part of
 | `util_stac_check_metadata.py` | Filters STAC items by values in their metadata asset |
 | `util_stac_delete.py` | Deletes STAC assets and items (interactive) |
 | `util_stac_download.py` | Downloads all STAC assets with a given title |
-| `util_validate_stac_collection.py` | Checks the S2-SR collection against `tools/step0_empty_assets.csv` |
+| `util_reprocess_vhi_from_report.py` | Reprocesses only VHI (no step0, no S2-SR retry) for the dates in a VHI validation report; skips existing VHI unless `--force` |
+| `util_validate_stac_collection.py` | Compares v100 vs v200 and checks v200 assets for S2-SR or VHI (`--product`), cross-checks `tools/step0_empty_assets.csv` |
 
 ## Folders
 
