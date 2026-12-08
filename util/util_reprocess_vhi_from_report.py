@@ -17,6 +17,11 @@ Why a separate script and not satromo_processor.py --force-vhi?
 By default a date is skipped if the VHI v200 item already exists in STAC.
 Use --force to reprocess it anyway.
 
+Each date runs in its own Python process (this script calls itself with
+--one-date). When that process ends, all its memory is given back to the
+system. Before, all dates ran in one process and the memory (and swap) grew
+with every date until Linux stopped the script with "Killed".
+
 Usage (run from the repo root):
   python util/util_reprocess_vhi_from_report.py stac_validation_report_vhi.csv --config prod_config.py --dry-run
   python util/util_reprocess_vhi_from_report.py stac_validation_report_vhi.csv --config prod_config.py
@@ -26,6 +31,7 @@ Usage (run from the repo root):
 import argparse
 import csv
 import os
+import subprocess
 import sys
 from datetime import datetime
 
@@ -46,18 +52,82 @@ def read_dates_from_report(report_path):
     return sorted(dates)
 
 
+def process_one_date(date_str, config_name):
+    """
+    Process VHI for one date. Runs in its own Python process, started by main()
+    with --one-date, so that all memory is freed when the date is done.
+    Returns 0 on success, 1 on error.
+    """
+    # The configuration module reads the config file name from sys.argv[1].
+    # It must be set BEFORE the first 'import configuration' (also indirect imports).
+    sys.argv = [sys.argv[0], config_name]
+
+    # The VHI processor uses relative paths (assets/, local_assets/) and writes
+    # its output files to the current directory: run from the repo root.
+    os.chdir(_REPO_ROOT)
+    sys.path.insert(0, _REPO_ROOT)
+
+    import configuration as config
+    from main_functions import main_utils
+    from step1_processors import step1_processor_vhi
+
+    main_utils.determine_run_type()
+
+    # Same value as satromo_processor.py uses for PRODUCT_VHI ('collection_ready')
+    s2_sr_collection = config.PRODUCT_VHI['step0_collection']
+
+    try:
+        result = step1_processor_vhi.process_product_vhi(date_str, s2_sr_collection)
+        print(f"Result: {result}")
+        return 0
+    except Exception as error:
+        print(f"FAILED {date_str}: {error}")
+        return 1
+
+
+def run_date_in_own_process(date_str, config_name):
+    """
+    Start this script again with --one-date for one date and wait until it ends.
+    Its output is shown live. Returns the exit code of that process
+    (negative if Linux stopped it, e.g. -9 when it was 'Killed' for lack of memory).
+    """
+    command = [
+        sys.executable,
+        "-u",                        # print the output right away, not buffered
+        os.path.abspath(__file__),
+        "--config", config_name,
+        "--one-date", date_str,
+    ]
+    # Print our own lines first, so the order stays right also in a log file
+    sys.stdout.flush()
+    completed = subprocess.run(command, cwd=_REPO_ROOT)
+    return completed.returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("report", help="CSV report from util_validate_stac_collection.py (VHI)")
+    parser.add_argument("report", nargs="?",
+                        help="CSV report from util_validate_stac_collection.py (VHI)")
     parser.add_argument("--config", required=True,
                         help="configuration file, e.g. prod_config.py or dev_config.py")
     parser.add_argument("--force", action="store_true",
                         help="reprocess also dates where the VHI v200 item already exists")
     parser.add_argument("--dry-run", action="store_true",
                         help="only list the dates and whether VHI exists, do not process")
+    parser.add_argument("--one-date",
+                        help="internal: process only this date (YYYY-MM-DD) in this process, "
+                             "used by the script itself for each date")
     args = parser.parse_args()
 
+    # Called by the script itself for one date: process it and end
+    if args.one_date:
+        return process_one_date(args.one_date, args.config)
+
+    if not args.report:
+        parser.error("the report CSV is required")
+
+    config_name = args.config
     report_path = os.path.abspath(args.report)
     dates = read_dates_from_report(report_path)
     print(f"Report : {report_path}")
@@ -75,14 +145,11 @@ def main():
     os.chdir(_REPO_ROOT)
     sys.path.insert(0, _REPO_ROOT)
 
+    # Only light imports here: the VHI processing itself runs in a separate
+    # process per date (run_date_in_own_process)
     import configuration as config
     from main_functions import main_utils
-    from step1_processors import step1_processor_vhi
 
-    main_utils.determine_run_type()
-
-    # Same values as satromo_processor.py uses for PRODUCT_VHI
-    s2_sr_collection = config.PRODUCT_VHI['step0_collection']   # passed as 'collection_ready'
     vhi_collection = config.PRODUCT_VHI['step1_collection']
     api_path = getattr(config, 'STAC_FSDI_API')
     stac_catalog_url, vhi_collection_id = main_utils.extract_collection_id_from_url(vhi_collection, api_path)
@@ -113,14 +180,15 @@ def main():
             print(f"Dry run: VHI {state}.")
             continue
 
-        try:
-            result = step1_processor_vhi.process_product_vhi(date_str, s2_sr_collection)
-            print(f"Result: {result}")
+        # Own process per date: its memory is freed when it ends.
+        # Go on with the next date, list the failures at the end
+        return_code = run_date_in_own_process(date_str, config_name)
+        if return_code == 0:
             done.append(date_str)
-        except Exception as error:
-            # Go on with the next date, list the failures at the end
-            print(f"FAILED {date_str}: {error}")
-            failed.append((date_str, str(error)))
+        elif return_code == -9:
+            failed.append((date_str, "process killed (exit code -9), probably out of memory"))
+        else:
+            failed.append((date_str, f"exit code {return_code}"))
 
     print("\n" + "=" * 70)
     print("SUMMARY")
