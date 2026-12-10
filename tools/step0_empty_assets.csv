@@ -379,8 +379,18 @@ ch.swisstopo.swisseo_s2-sr_v200,2016-02-26,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-02-27,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-02-28,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-02-29,cloudy
+ch.swisstopo.swisseo_vhi_v200,2016-02-22,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-23,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-24,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-25,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-26,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-27,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-28,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-02-29,No S2-SR scene in time window
 ch.swisstopo.swisseo_s2-sr_v200,2016-03-01,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-03-02,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-03-01,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-03-02,No S2-SR scene in time window
 ch.swisstopo.swisseo_s2-sr_v200,2016-03-04,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-03-05,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-03-07,No candidate scene
@@ -593,6 +603,9 @@ ch.swisstopo.swisseo_s2-sr_v200,2016-12-22,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-23,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-24,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-25,Tile upload incomplete
+ch.swisstopo.swisseo_vhi_v200,2016-11-25,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-11-26,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2016-11-27,No S2-SR scene in time window
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-26,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-27,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-12-29,No candidate scene
@@ -620,6 +633,13 @@ ch.swisstopo.swisseo_s2-sr_v200,2017-01-23,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-24,Tile upload incomplete
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-25,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-26,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2017-01-20,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-21,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-22,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-23,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-24,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-25,No S2-SR scene in time window
+ch.swisstopo.swisseo_vhi_v200,2017-01-26,No S2-SR scene in time window
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-28,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-29,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2017-01-30,cloudy
