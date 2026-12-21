@@ -919,7 +919,7 @@ def process_product_vhi(
     ##############################
     # WARNREGIONS
     warnformats = ['.csv', '.geojson', '.parquet']
-    dateISO8601 = f'{current_date_str}T235959Z'
+    dateISO8601 = f'{current_date_str}T23:59:59Z'
 
     # Create warnregions for forest areas
     warnregionfilename_forest = f'{product_name.replace("ch.swisstopo.", "")}_{timestamp}_forest-warnregions'
@@ -1033,10 +1033,10 @@ def process_product_vhi(
                 "ASSET": f"{warnregion_filename}{fmt}",
                 "SOURCE": f"{source_tif}.tif",
                 "VHI_VERSION": vhi_version,
-                "format": fmt,
-                "regionId": "RegionID",
-                "vhiMean": "VHI Mean Region",
-                "availabilityPercentage": "percentage of available pixels with information within region",
+                "FORMAT": fmt,
+                "REGION_NR": "Warn region ID",
+                "vhi_mean": "VHI mean of the region",
+                "availability_percentage": "percentage of available pixels with information within region",
                 "VEGETATION_MASK": mask_name,
             }
 
