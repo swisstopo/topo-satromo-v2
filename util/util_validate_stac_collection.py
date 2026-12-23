@@ -1,25 +1,36 @@
 """
-Validate the content of the ch.swisstopo.swisseo_s2-sr STAC collection.
+Validate the content of a swisseo STAC product: compare its v200 collection
+against the old v100 collection and check the v200 assets.
 
-Two independent checks (run one or both):
+Supported products (choose with --product):
+  ch.swisstopo.swisseo_s2-sr   (default)
+  ch.swisstopo.swisseo_vhi
+
+The collections checked are <product>_v100 and <product>_v200.
+
+Three independent checks (run one or more):
 
   Step A  --compare
           List dates present in the v100 collection but missing in v200,
           then look up each missing date in tools/step0_empty_assets.csv
-          and print a summary.
+          (rows of the <product>_v200 collection) and print a summary.
 
   Step C  --list-missing
           Plain item-level diff: list the v100 items that have no v200
           item on the same date. No CSV cross-check.
 
   Step B  --check-assets
-          For every v200 item in the time range, verify the asset count
-          (expected: 17 .tif + 1 .png + 1 .json) and check with a HEAD
-          request (curl) that every listed asset file actually exists.
+          For every v200 item in the time range, verify the asset count per
+          file extension and check with a HEAD request (curl) that every
+          listed asset file actually exists.
+          Expected assets per item:
+            s2-sr : 17 .tif + 1 .png + 1 .json                       = 19
+            vhi   : 2 .csv + 2 .parquet + 2 .geojson + 2 .tif (COG)
+                    + 1 .png + 1 .json                               = 10
 
-Both steps also write a CSV problem report (--report, default
-stac_validation_report.csv) with one row per problem:
-  date (YYYY-MM-DD), step (A/B), issue, item_id, detail
+All steps also write a CSV problem report (--report, default
+stac_validation_report_<s2-sr|vhi>.csv) with one row per problem:
+  date (YYYY-MM-DD), step (A/B/C), issue, item_id, detail
 Step A rows  = dates missing in v200 and NOT explained by step0_empty_assets.csv
 Step B rows  = items with wrong asset count OR a missing asset file
 Step C rows  = v100 items with no v200 item on the same date
@@ -34,6 +45,7 @@ Usage (run from the repo root):
   python util/util_validate_stac_collection.py --start 2024-01 --end 2024-12 --compare
   python util/util_validate_stac_collection.py --start 2025-01 --end 2025-06 --check-assets
   python util/util_validate_stac_collection.py --start 2025-01 --end 2025-06 --list-missing
+  python util/util_validate_stac_collection.py --product ch.swisstopo.swisseo_vhi --start 2025-04 --end 2025-10 --compare --check-assets
   python util/util_validate_stac_collection.py --start 2024-01 --end 2025-12 --compare --check-assets --list-missing
 """
 
@@ -49,17 +61,19 @@ from datetime import datetime
 import requests
 
 STAC_BASE = "https://data.geo.admin.ch/api/stac/v0.9/collections"
-COLLECTION_V100 = "ch.swisstopo.swisseo_s2-sr_v100"
-COLLECTION_V200 = "ch.swisstopo.swisseo_s2-sr_v200"
+
+PRODUCT_S2SR = "ch.swisstopo.swisseo_s2-sr"
+PRODUCT_VHI = "ch.swisstopo.swisseo_vhi"
+
+# Expected number of assets per v200 item, grouped by file extension.
+EXPECTED_ASSETS = {
+    PRODUCT_S2SR: {".tif": 17, ".png": 1, ".json": 1},
+    PRODUCT_VHI: {".csv": 2, ".parquet": 2, ".geojson": 2, ".tif": 2,
+                  ".png": 1, ".json": 1},
+}
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSV_PATH = os.path.join(_REPO_ROOT, "tools", "step0_empty_assets.csv")
-
-# Expected number of assets per item, grouped by file extension.
-EXPECTED_TIF = 17
-EXPECTED_PNG = 1
-EXPECTED_JSON = 1
-EXPECTED_TOTAL = EXPECTED_TIF + EXPECTED_PNG + EXPECTED_JSON
 
 PAGE_LIMIT = 100
 HEAD_WORKERS = 16
@@ -93,7 +107,6 @@ def fetch_items(collection, datetime_interval):
     session.headers.update({"Accept-Encoding": "gzip"})
 
     items = []
-    page = 1
     while url:
         resp = session.get(url, params=params, timeout=REQUEST_TIMEOUT)
         resp.raise_for_status()
@@ -117,7 +130,6 @@ def fetch_items(collection, datetime_interval):
             if link.get("rel") == "next":
                 url = link.get("href")
                 break
-        page += 1
 
     return items
 
@@ -125,27 +137,28 @@ def fetch_items(collection, datetime_interval):
 # --------------------------------------------------------------------------
 # Step A: compare v100 vs v200
 # --------------------------------------------------------------------------
-def load_csv_remarks():
-    """Return {date: remark} from step0_empty_assets.csv (v200 rows)."""
+def load_csv_remarks(collection):
+    """Return {date: remark} from step0_empty_assets.csv for one collection."""
     remarks = {}
     if not os.path.exists(CSV_PATH):
         print(f"WARNING: {CSV_PATH} not found")
         return remarks
     with open(CSV_PATH, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
-            if "v200" in (row.get("collection") or ""):
+            if (row.get("collection") or "").strip() == collection:
                 remarks[row.get("date", "").strip()] = (row.get("remark") or "").strip()
     return remarks
 
 
-def run_list_missing(datetime_interval):
+def run_list_missing(collection_v100, collection_v200, datetime_interval):
     """Plain item-level diff: which v100 items have no v200 item on the same date."""
     print("=" * 70)
-    print("STEP C - plain list: items in v100 but NOT in v200 (by date)")
+    print(f"STEP C - plain list: items in {collection_v100}")
+    print(f"         but NOT in {collection_v200} (by date)")
     print("=" * 70)
 
-    v100 = fetch_items(COLLECTION_V100, datetime_interval)
-    v200 = fetch_items(COLLECTION_V200, datetime_interval)
+    v100 = fetch_items(collection_v100, datetime_interval)
+    v200 = fetch_items(collection_v200, datetime_interval)
     dates_v200 = {it["date"] for it in v200 if it["date"]}
 
     missing_items = sorted(
@@ -168,13 +181,14 @@ def run_list_missing(datetime_interval):
     ]
 
 
-def run_compare(datetime_interval):
+def run_compare(collection_v100, collection_v200, datetime_interval):
     print("=" * 70)
-    print("STEP A - items in v100 but NOT in v200")
+    print(f"STEP A - items in {collection_v100}")
+    print(f"         but NOT in {collection_v200}")
     print("=" * 70)
 
-    v100 = fetch_items(COLLECTION_V100, datetime_interval)
-    v200 = fetch_items(COLLECTION_V200, datetime_interval)
+    v100 = fetch_items(collection_v100, datetime_interval)
+    v200 = fetch_items(collection_v200, datetime_interval)
 
     dates_v100 = sorted({it["date"] for it in v100 if it["date"]})
     dates_v200 = {it["date"] for it in v200 if it["date"]}
@@ -183,7 +197,8 @@ def run_compare(datetime_interval):
     print(f"v200 items in range: {len(v200)}  ({len(dates_v200)} distinct dates)")
 
     missing = [d for d in dates_v100 if d not in dates_v200]
-    remarks = load_csv_remarks()
+    remarks = load_csv_remarks(collection_v200)
+    print(f"Rows for {collection_v200} in step0_empty_assets.csv: {len(remarks)}")
 
     print(f"\nMissing dates: {len(missing)}\n")
     explained, unexplained = 0, []
@@ -236,37 +251,54 @@ def head_exists(url):
         return url, 0
 
 
-def run_check_assets(datetime_interval):
+def count_assets_by_extension(asset_keys, expected):
+    """
+    Count asset keys per file extension.
+
+    Returns a dict like {".tif": 17, ".png": 1, ".json": 1, "other": 0}.
+    Extensions not listed in `expected` are counted as "other".
+    """
+    counts = {ext: 0 for ext in expected}
+    counts["other"] = 0
+    for key in asset_keys:
+        ext = os.path.splitext(key)[1].lower()
+        if ext in counts:
+            counts[ext] += 1
+        else:
+            counts["other"] += 1
+    return counts
+
+
+def format_counts(counts):
+    """Turn {".tif": 17, "other": 0} into 'tif=17 other=0'."""
+    return " ".join(f"{ext.lstrip('.')}={n}" for ext, n in counts.items())
+
+
+def run_check_assets(collection_v200, expected, datetime_interval):
+    expected_total = sum(expected.values())
+    expected_text = " + ".join(f"{n} {ext}" for ext, n in expected.items())
+
     print("=" * 70)
-    print("STEP B - asset integrity of v200")
+    print(f"STEP B - asset integrity of {collection_v200}")
     print("=" * 70)
 
-    items = fetch_items(COLLECTION_V200, datetime_interval)
+    items = fetch_items(collection_v200, datetime_interval)
     print(f"v200 items in range: {len(items)}")
-    print(f"Expected per item: {EXPECTED_TIF} tif + {EXPECTED_PNG} png + "
-          f"{EXPECTED_JSON} json = {EXPECTED_TOTAL} assets\n")
+    print(f"Expected per item: {expected_text} = {expected_total} assets\n")
 
     count_problems = []   # items with wrong asset count
     all_asset_urls = []   # (item_id, asset_key, url) for existence check
     id_to_date = {it["id"]: it["date"] for it in items}
 
     for it in items:
-        tif = png = js = other = 0
-        for key in it["assets"]:
-            low = key.lower()
-            if low.endswith(".tif"):
-                tif += 1
-            elif low.endswith(".png"):
-                png += 1
-            elif low.endswith(".json"):
-                js += 1
-            else:
-                other += 1
-        total = len(it["assets"])
-        if (tif, png, js) != (EXPECTED_TIF, EXPECTED_PNG, EXPECTED_JSON):
+        counts = count_assets_by_extension(it["assets"].keys(), expected)
+        is_ok = counts["other"] == 0 and all(
+            counts[ext] == n for ext, n in expected.items()
+        )
+        if not is_ok:
             count_problems.append({
-                "id": it["id"], "date": it["date"], "total": total,
-                "tif": tif, "png": png, "json": js, "other": other,
+                "id": it["id"], "date": it["date"],
+                "total": len(it["assets"]), "counts": counts,
             })
         for key, url in it["assets"].items():
             all_asset_urls.append((it["id"], key, url))
@@ -296,7 +328,7 @@ def run_check_assets(datetime_interval):
     print("-" * 70)
     print(f"  items checked                     : {len(items)}")
     print(f"  items with wrong asset COUNT      : {len(count_problems)}")
-    print(f"  asset files listed               : {len(all_asset_urls)}")
+    print(f"  asset files listed                : {len(all_asset_urls)}")
     print(f"  asset files MISSING (HEAD != 200) : {len(missing_files)}")
     print(f"  items with >=1 missing asset file : {len(items_with_missing)}")
 
@@ -304,7 +336,7 @@ def run_check_assets(datetime_interval):
         print("\n  Items with wrong asset count:")
         for cp in count_problems:
             print(f"    - {cp['id']} ({cp['date']}): {cp['total']} assets "
-                  f"[tif={cp['tif']} png={cp['png']} json={cp['json']} other={cp['other']}]")
+                  f"[{format_counts(cp['counts'])}]")
 
     if missing_files:
         print("\n  Assets listed but NOT existing:")
@@ -327,8 +359,7 @@ def run_check_assets(datetime_interval):
         report_rows.append({
             "date": id_to_date.get(cp["id"], ""), "step": "B",
             "issue": "wrong asset count", "item_id": cp["id"],
-            "detail": f"total={cp['total']} tif={cp['tif']} png={cp['png']} "
-                      f"json={cp['json']} other={cp['other']}",
+            "detail": f"total={cp['total']} {format_counts(cp['counts'])}",
         })
     for iid, key, url, status in sorted(missing_files):
         report_rows.append({
@@ -343,6 +374,10 @@ def run_check_assets(datetime_interval):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--product", default=PRODUCT_S2SR,
+                        choices=[PRODUCT_S2SR, PRODUCT_VHI],
+                        help=f"product to check (default: {PRODUCT_S2SR}); "
+                             "compares <product>_v100 against <product>_v200")
     parser.add_argument("--start", required=True, help="start month, format YYYY-MM")
     parser.add_argument("--end", required=True, help="end month, format YYYY-MM")
     parser.add_argument("--compare", action="store_true",
@@ -351,9 +386,9 @@ def main():
                         help="Step B: verify v200 asset counts and file existence")
     parser.add_argument("--list-missing", action="store_true",
                         help="Step C: plain list of items in v100 but not in v200 (no CSV cross-check)")
-    parser.add_argument("--report", default="stac_validation_report.csv",
+    parser.add_argument("--report", default=None,
                         help="path of the CSV problem report to write "
-                             "(default: stac_validation_report.csv)")
+                             "(default: stac_validation_report_<s2-sr|vhi>.csv)")
     args = parser.parse_args()
 
     if not (args.compare or args.check_assets or args.list_missing):
@@ -364,24 +399,36 @@ def main():
     except ValueError:
         parser.error("--start and --end must be YYYY-MM")
 
+    collection_v100 = f"{args.product}_v100"
+    collection_v200 = f"{args.product}_v200"
+    expected = EXPECTED_ASSETS[args.product]
+
+    report_path = args.report
+    if report_path is None:
+        short_name = args.product.replace("ch.swisstopo.swisseo_", "")
+        report_path = f"stac_validation_report_{short_name}.csv"
+
+    print(f"Product   : {args.product}")
+    print(f"Old       : {collection_v100}")
+    print(f"New       : {collection_v200}")
     print(f"Time range: {interval}\n")
 
     report_rows = []
     if args.list_missing:
-        report_rows += run_list_missing(interval)
+        report_rows += run_list_missing(collection_v100, collection_v200, interval)
     if args.compare:
-        report_rows += run_compare(interval)
+        report_rows += run_compare(collection_v100, collection_v200, interval)
     if args.check_assets:
-        report_rows += run_check_assets(interval)
+        report_rows += run_check_assets(collection_v200, expected, interval)
 
     report_rows.sort(key=lambda r: (r["date"], r["step"], r["item_id"]))
-    with open(args.report, "w", newline="", encoding="utf-8") as fh:
+    with open(report_path, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=["date", "step", "issue", "item_id", "detail"])
         writer.writeheader()
         writer.writerows(report_rows)
 
     print("=" * 70)
-    print(f"CSV problem report written: {args.report}  ({len(report_rows)} rows)")
+    print(f"CSV problem report written: {report_path}  ({len(report_rows)} rows)")
     print("=" * 70)
 
 

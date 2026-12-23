@@ -49,7 +49,10 @@ import vi_reference_config as ref_config  # noqa: E402
 # Usage (from the repository root):
 #   python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01               one month
 #   python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-01-01 2005-12-01    all months in between
+#   python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01 --force       reprocess even if published
 # The dates are always the first of the month (item 2005-07-01t235959 = July 2005).
+# The results are published to the "step1_collection" of PRODUCT_VHI_HIST (int or prod, the login is chosen to match).
+# Months that are already completely published are skipped, incompletely published months are processed again.
 
 ##############################
 # CONTENT
@@ -71,8 +74,43 @@ alpha = 0.5  # weighting factor for the VHI (0.5 means equal weight for VCI and 
 vhi_version = "v200"
 ref_ndvi_nodata = 255  # NoData value in the reference NDVI statistics
 lst_hour = 11  # the LST of every day is taken at 11:00 UTC, as for the daily VHI
-first_msg_year = 2004  # MSG LST starts in 2004, before that MFG (source not yet defined)
+first_msg_year = 2004  # MSG LST from 2004, before that MFG (1991-2003)
 warnregions = "assets/warnregionen_vhi_2056.shp"  # same file as for the daily VHI
+expected_asset_count = 10  # 2 COGs, 6 warnregion files, metadata, thumbnail
+
+
+##############################
+# PUBLISH TARGET AND PUBLISHED MONTHS
+def use_step1_collection_for_publishing():
+    """Publish to the host of step1_collection, with the matching login.
+    publish_to_stac() takes the host from config.STAC_FSDI_HOSTNAME and the login from config.FSDI_SECRETS,
+    so both are set here from step1_collection (only for this run, the config files are not changed)."""
+    collection_url = config.PRODUCT_VHI_HIST["step1_collection"]
+    host = collection_url.split("://")[1].split("/")[0]  # e.g. sys-data.int.bgdi.ch
+    if ".int." in host:
+        secrets_file = os.path.join("secrets", "stac_fsdi-int.json")
+    else:
+        secrets_file = os.path.join("secrets", "stac_fsdi-prod.json")
+    if not os.path.exists(secrets_file):
+        print(f"Login file {secrets_file} for {host} is missing, stopping.")
+        sys.exit(1)
+    config.STAC_FSDI_HOSTNAME = host
+    config.FSDI_SECRETS = secrets_file
+    print(f"Publishing to: {collection_url} (login: {secrets_file})")
+
+
+def get_published_state(month_date_str):
+    """'missing', 'incomplete' or 'complete': is the item of the month already in step1_collection?"""
+    collection_url = config.PRODUCT_VHI_HIST["step1_collection"]
+    stac_catalog_url, collection_id = main_utils.extract_collection_id_from_url(collection_url, config.STAC_FSDI_API)
+    month_date = datetime.strptime(month_date_str, "%Y-%m-%d").date()
+    items = main_utils.get_stac_items_for_date(stac_catalog_url, collection_id, month_date)
+    for item in items:
+        if item["id"].endswith(f"{month_date_str}t235959"):
+            if len(item.get("assets", {})) >= expected_asset_count:
+                return "complete"
+            return "incomplete"
+    return "missing"
 
 
 ##############################
@@ -176,16 +214,22 @@ def read_ndvi_reference(month, band_name):
 
 ##############################
 # LST
-def get_msg_paths(year, month):
-    """The MeteoSwiss MSG files (one month of hourly values each) for 2004-2023, as in step1_processor_vhi.py."""
+def get_lst_paths(year, month):
+    """The MeteoSwiss SDL and SOL files of the month (one month of hourly values each).
+    1991-2003: MFG on the 0.05° grid (channel ch05h), 2004-2015: MSG on the 0.02° grid (ch02, as in step1_processor_vhi.py).
+    Both have the same structure (variables SDL and SOL, hourly time steps, lat/lon)."""
     base = config.PRODUCT_VHI_HIST["LST_current_data"]
-    sdl_path = f"{base}/MSG2004-2023/msg.SDL.H_ch02.lonlat_{year}{month:02d}01000000.nc"
-    sol_path = f"{base}/MSG2004-2023/msg.SOL.H_ch02.lonlat_{year}{month:02d}01000000.nc"
+    if year < first_msg_year:
+        sdl_path = f"{base}/MFG1991-2005/mfg.SDL.H_ch05h.lonlat_{year}{month:02d}01000000.nc"
+        sol_path = f"{base}/MFG1991-2005/mfg.SOL.H_ch05h.lonlat_{year}{month:02d}01000000.nc"
+    else:
+        sdl_path = f"{base}/MSG2004-2023/msg.SDL.H_ch02.lonlat_{year}{month:02d}01000000.nc"
+        sol_path = f"{base}/MSG2004-2023/msg.SOL.H_ch02.lonlat_{year}{month:02d}01000000.nc"
     return sdl_path, sol_path
 
 
 def lst_files_exist(year, month):
-    for path in get_msg_paths(year, month):
+    for path in get_lst_paths(year, month):
         response = requests.head(path, timeout=30, allow_redirects=True)
         if response.status_code != 200:
             print(f"LST file missing: {path}")
@@ -195,12 +239,9 @@ def lst_files_exist(year, month):
 
 def load_monthly_lst(year, month):
     """Mean of the daily 11am LST over the month, in degrees Celsius, on the lat/lon grid of MeteoSwiss.
-    Same formula as step1_processor_vhi.py. Returns (lat, lon, values, list of the days used)."""
-    if year < first_msg_year:
-        # TODO: before 2004 the LST comes from MFG. Add the reading of these files here once the source is defined.
-        raise NotImplementedError("MFG LST source (1991-2003) not yet defined, see TODO in load_monthly_lst")
-
-    sdl_path, sol_path = get_msg_paths(year, month)
+    Same formula as step1_processor_vhi.py, for MFG (1991-2003) and MSG (2004-2015).
+    Returns (lat, lon, values, list of the days used)."""
+    sdl_path, sol_path = get_lst_paths(year, month)
     boltzmann = 5.670374419e-8
     emissivity = 0.98
     daily_lst = []
@@ -347,10 +388,10 @@ def write_metadata_json(properties, filenames, warnregion_filenames, warnformats
                 "ASSET": f"{warnregion_filenames[mask_type]}{fmt}",
                 "SOURCE": f"{filenames[mask_type]}.tif",
                 "VHI_VERSION": vhi_version,
-                "format": fmt,
-                "regionId": "RegionID",
-                "vhiMean": "VHI Mean Region",
-                "availabilityPercentage": "percentage of available pixels with information within region",
+                "FORMAT": fmt,
+                "REGION_NR": "Warn region ID",
+                "vhi_mean": "VHI mean of the region",
+                "availability_percentage": "percentage of available pixels with information within region",
                 "VEGETATION_MASK": mask_names[mask_type],
             }
     filename_metadata = f"{product['product_name'].replace('ch.swisstopo.', '')}_mosaic_{timestamp}_metadata.json"
@@ -362,12 +403,10 @@ def write_metadata_json(properties, filenames, warnregion_filenames, warnformats
 
 ##############################
 # PROCESSING FUNCTION
-def process_product_vhi_historic(month_date_str, collection=None):
+def process_product_vhi_historic(month_date_str):
     """Process the historic VHI of one month. month_date_str is the first of the month, e.g. '2005-07-01'."""
     product = config.PRODUCT_VHI_HIST
     product_name = product["product_name"]
-    if collection is None:
-        collection = product["step1_collection"]
     month_date = datetime.strptime(month_date_str, "%Y-%m-%d")
     year, month = month_date.year, month_date.month
     timestamp = f"{month_date_str}t235959"
@@ -375,8 +414,6 @@ def process_product_vhi_historic(month_date_str, collection=None):
 
     ##############################
     # 1. LST CHECK (before any scene is processed)
-    if year < first_msg_year:
-        return f"VHI historic {month_date:%Y-%m}: MFG LST source (1991-2003) not yet defined, see TODO in load_monthly_lst"
     lst_reference_path = get_lst_reference_path(year, month)
     if not lst_files_exist(year, month):
         write_empty_asset_once(product_name, month_date_str, "LST missing")
@@ -481,7 +518,7 @@ def process_product_vhi_historic(month_date_str, collection=None):
     warnregion_filenames = {"forest": f"{short_name}_{timestamp}_forest-warnregions",
                             "vegetation": f"{short_name}_{timestamp}_vegetation-warnregions"}
     for mask_type in ["forest", "vegetation"]:
-        main_extract_warnregions.export(f"{filenames[mask_type]}.tif", warnregions, warnregion_filenames[mask_type], f"{month_date_str}T235959Z",
+        main_extract_warnregions.export(f"{filenames[mask_type]}.tif", warnregions, warnregion_filenames[mask_type], f"{month_date_str}T23:59:59Z",
                                         product["missing_data"], product["no_data"], product["scaling_factor"], "vhi")
         print(f"Created warnregions for {mask_type} areas")
 
@@ -544,11 +581,32 @@ def process_product_vhi_historic(month_date_str, collection=None):
 # This line is needed because the scenes are processed in 8 parallel worker processes: on Windows each worker
 # reads this file again, and without it every worker would start the whole run again.
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        print("Usage: python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01 [2005-12-01]")
+    force = "--force" in sys.argv
+    arguments = [argument for argument in sys.argv if argument != "--force"]
+    if len(arguments) < 3:
+        print("Usage: python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01 [2005-12-01] [--force]")
         sys.exit(1)
-    first_date_str = sys.argv[2]
-    last_date_str = sys.argv[3] if len(sys.argv) > 3 else first_date_str
-    for month_date in get_months(first_date_str, last_date_str):
-        result = process_product_vhi_historic(month_date.strftime("%Y-%m-%d"))
+    first_date_str = arguments[2]
+    last_date_str = arguments[3] if len(arguments) > 3 else first_date_str
+    months = get_months(first_date_str, last_date_str)
+
+    use_step1_collection_for_publishing()
+
+    # The STAC upload (main_multipart_upload_via_api.multipart_upload) overwrites sys.argv with its own arguments.
+    # The worker processes of the next month read the configuration from sys.argv again, so the original command
+    # line is put back before every month. Without this, the workers stop with "Invalid date format" and the run hangs.
+    original_argv = list(sys.argv)
+
+    for month_date in months:
+        sys.argv = list(original_argv)
+        month_date_str = month_date.strftime("%Y-%m-%d")
+        state = get_published_state(month_date_str)
+        if state == "complete" and not force:
+            print(f"VHI historic {month_date:%Y-%m}: already published, skipped (use --force to reprocess).")
+            continue
+        if state == "complete":
+            print(f"VHI historic {month_date:%Y-%m}: already published, reprocessing (--force).")
+        if state == "incomplete":
+            print(f"VHI historic {month_date:%Y-%m}: incompletely published, reprocessing.")
+        result = process_product_vhi_historic(month_date_str)
         print(result)

@@ -16,4 +16,17 @@ Run from the repository root:
     python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01               one month
     python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-01-01 2005-12-01    all months in between
 
-Open point: the LST input for 1991-2003 (MFG). Until it is added, months before 2004 are skipped.
+    python util/vhi_historic_landsat_monthly/step1_processor_vhi_historic.py dev_config.py 2005-07-01 --force       reprocess even if published
+
+Where the results go is decided by `step1_collection` of `PRODUCT_VHI_HIST`: sys-data.int.bgdi.ch (int) or
+data.geo.admin.ch (prod). The script uses the matching login (`secrets/stac_fsdi-int.json` or
+`secrets/stac_fsdi-prod.json`) and prints the target at the start. There is no `step0_collection` on purpose:
+it would make `satromo_processor.py` run this product.
+
+Months that are already completely published (all 10 assets) are skipped, so a stopped run can simply be started
+again. Incompletely published months are processed again. `--force` reprocesses every month.
+
+LST input (MeteoSwiss, data.geo.admin.ch/ch.meteoschweiz.landoberflaechentemperatur, one file per month, SDL and SOL):
+
+- 1991-2003: MFG, `MFG1991-2005/mfg.{SDL|SOL}.H_ch05h.lonlat_YYYYMM01000000.nc`, 0.05° grid, LST reference `LST_reference_ch05`
+- 2004-2015: MSG, `MSG2004-2023/msg.{SDL|SOL}.H_ch02.lonlat_YYYYMM01000000.nc`, 0.02° grid, LST reference `LST_reference_ch02`
