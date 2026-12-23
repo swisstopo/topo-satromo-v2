@@ -1988,7 +1988,7 @@ ch.swisstopo.swisseo_s2-sr_v200,2026-12-10,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2026-12-13,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2026-12-17,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2026-12-20,No candidate scene
-ch.swisstopo.swisseo_s2-sr_v200,2026-12-21,Tiles ready awaiting GPU system run
-ch.swisstopo.swisseo_vhi_v200,2026-12-21,LST missing
-ch.swisstopo.swisseo_s2-sr_v200,2026-12-22,Tiles ready awaiting GPU system run
 ch.swisstopo.swisseo_s2-sr_v200,2026-12-23,No candidate scene
+ch.swisstopo.swisseo_s2-sr_v200,2026-12-22,cloudy
+ch.swisstopo.swisseo_vhi_v200,2026-12-22,LST missing
+ch.swisstopo.swisseo_vhi_v200,2026-12-23,LST missing
