@@ -388,10 +388,10 @@ def write_metadata_json(properties, filenames, warnregion_filenames, warnformats
                 "ASSET": f"{warnregion_filenames[mask_type]}{fmt}",
                 "SOURCE": f"{filenames[mask_type]}.tif",
                 "VHI_VERSION": vhi_version,
-                "format": fmt,
-                "regionId": "RegionID",
-                "vhiMean": "VHI Mean Region",
-                "availabilityPercentage": "percentage of available pixels with information within region",
+                "FORMAT": fmt,
+                "REGION_NR": "Warn region ID",
+                "vhi_mean": "VHI mean of the region",
+                "availability_percentage": "percentage of available pixels with information within region",
                 "VEGETATION_MASK": mask_names[mask_type],
             }
     filename_metadata = f"{product['product_name'].replace('ch.swisstopo.', '')}_mosaic_{timestamp}_metadata.json"
@@ -518,7 +518,7 @@ def process_product_vhi_historic(month_date_str):
     warnregion_filenames = {"forest": f"{short_name}_{timestamp}_forest-warnregions",
                             "vegetation": f"{short_name}_{timestamp}_vegetation-warnregions"}
     for mask_type in ["forest", "vegetation"]:
-        main_extract_warnregions.export(f"{filenames[mask_type]}.tif", warnregions, warnregion_filenames[mask_type], f"{month_date_str}T235959Z",
+        main_extract_warnregions.export(f"{filenames[mask_type]}.tif", warnregions, warnregion_filenames[mask_type], f"{month_date_str}T23:59:59Z",
                                         product["missing_data"], product["no_data"], product["scaling_factor"], "vhi")
         print(f"Created warnregions for {mask_type} areas")
 
