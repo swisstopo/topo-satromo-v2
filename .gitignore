@@ -185,3 +185,5 @@ test/
 
 # Results of the util/ scripts (reference data, test runs): kept locally, not committed
 util/*/output/
+# One-off tool for the VHI v200 news illustration
+util/vhi_monthly_s2_thumbnails/
