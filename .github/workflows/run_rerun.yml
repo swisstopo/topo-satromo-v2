@@ -53,11 +53,13 @@ jobs:
       - name: Check S2 data availability and update CSV
         id: check
         run: python check_s2_sr.py $(date +%Y-%m-%d) 30 prod_config.py
+        #run: python check_s2_sr.py $(date +%Y-%m-%d) 30 dev_config.py
         #run: python check_s2_sr.py 2026-08-05 30 prod_config.py
 
       - name: Check VHI entries, update CSV and find VHI to reprocess
         id: check-vhi
         run: python check_vhi.py $(date +%Y-%m-%d) 30 prod_config.py
+        #run: python check_vhi.py $(date +%Y-%m-%d) 30 dev_config.py
 
       - name: Publish acquisitionplan.csv and step0_empty_assets.csv
         id: PublishAcquiEmpty
@@ -82,9 +84,22 @@ jobs:
   #   Secrets:  AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, GH_PAT,
   #             GOOGLE_CLIENT_SECRET, S3_SECRETS,
   #             EC2_SUBNET_ID_1A/1B/1C, EC2_SECURITY_GROUP_ID_1A/1B/1C
-  #   Variables: AWS_REGION, EC2_AMI_ID, EC2_INSTANCE_TYPE
-  # The runner is started in eu-central-1a; if that zone has no capacity for
-  # the instance type, 1b and then 1c are tried (availability-zones-config).
+  #   Variables: AWS_REGION, EC2_AMI_ID
+  #
+  # Instance type fallback (written here, not secret). Each type is tried in
+  # every zone that offers it (checked with aws ec2 describe-instance-type-offerings
+  # on 2026-12-23). Only if no zone has capacity, the next type is tried.
+  # Requirements: >= 128 GiB RAM and 1 NVIDIA GPU with bf16 (Ampere or newer),
+  # because OmniCloudMask runs with inference_dtype='bf16'
+  # (main_functions/main_omnicloudmask.py). g4dn (T4) has no bf16 -> not used.
+  # Order = cheapest first (approx. on-demand price):
+  #   1. gr6.4xlarge  L4    16 vCPU 128 GiB   zones 1a, 1b
+  #   2. g6.8xlarge   L4    32 vCPU 128 GiB   zones 1a, 1b, 1c
+  #   3. g5.8xlarge   A10G  32 vCPU 128 GiB   zones 1a, 1b, 1c  (other GPU pool)
+  #   4. gr6.8xlarge  L4    32 vCPU 256 GiB   zones 1a, 1b
+  #   5. g6e.4xlarge  L40S  16 vCPU 128 GiB   zones 1a, 1b, 1c
+  #   (6. g7e.4xlarge RTX PRO 6000 Blackwell, zones 1a, 1b -- commented out:
+  #       needs an AMI with CUDA >= 12.8, NVIDIA driver >= 570, torch >= 2.7)
 
   # Type	    Name	                    Purpose
   # Secret	  AWS_ACCESS_KEY_ID	AWS     credentials for EC2 start/stop
@@ -102,16 +117,18 @@ jobs:
   # Secret	  EC2_SECURITY_GROUP_ID_1C	Security group for the 1c subnet (same value as 1a if same VPC)
   # Variable	AWS_REGION	              e.g. eu-central-1
   # Variable	EC2_AMI_ID	              Your pre-configured AMI with GDAL etc. (valid in all zones of the region)
-  # Variable	EC2_INSTANCE_TYPE	        e.g. gr6.4xlarge (GPU instance)
 
   # ============================================================================
   start-ec2:
     needs: check-and-update
     if: ${{ needs.check-and-update.outputs.needs-processing == 'true' || needs.check-and-update.outputs.vhi-needs-processing == 'true' }}
     runs-on: ubuntu-24.04
+    # The label / instance id come from the one start step that got a machine
+    # (the other steps failed or were skipped, so their outputs are empty).
     outputs:
-      label: ${{ steps.start-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-runner.outputs.ec2-instance-id }}
+      label: ${{ steps.start-1.outputs.label || steps.start-2.outputs.label || steps.start-3.outputs.label || steps.start-4.outputs.label || steps.start-5.outputs.label }}
+      ec2-instance-id: ${{ steps.start-1.outputs.ec2-instance-id || steps.start-2.outputs.ec2-instance-id || steps.start-3.outputs.ec2-instance-id || steps.start-4.outputs.ec2-instance-id || steps.start-5.outputs.ec2-instance-id }}
+      instance-type: ${{ steps.check-runner.outputs.instance-type }}
 
     steps:
       - name: Configure AWS credentials
@@ -121,22 +138,151 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Start EC2 runner
-        id: start-runner
+      # How the fallback works:
+      # - Each step tries one instance type in all zones that offer it
+      #   (availability-zones-config: if a zone has no capacity, the action
+      #   moves on to the next zone).
+      # - continue-on-error: a failed step does not stop the job.
+      # - Step N runs only if step N-1 failed WITHOUT launching an instance
+      #   (ec2-instance-id is empty). If an instance was launched but its
+      #   runner did not register, we stop there: no second machine is started,
+      #   the step "Check that an EC2 runner started" fails, and stop-ec2
+      #   terminates the instance.
+
+      - name: Start EC2 runner (1/5 gr6.4xlarge)
+        id: start-1
+        continue-on-error: true
         uses: machulav/ec2-github-runner@v2
         with:
           mode: start
           github-token: ${{ secrets.GH_PAT }}
-          ec2-instance-type: ${{ vars.EC2_INSTANCE_TYPE }}
-          # Tried in this order: if a zone has no capacity for the instance type,
-          # the action moves on to the next zone. Replaces ec2-image-id,
-          # subnet-id and security-group-id.
+          ec2-instance-type: gr6.4xlarge
+          availability-zones-config: >
+            [
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"}
+            ]
+
+      - name: Start EC2 runner (2/5 g6.8xlarge)
+        id: start-2
+        if: ${{ steps.start-1.outcome == 'failure' && steps.start-1.outputs.ec2-instance-id == '' }}
+        continue-on-error: true
+        uses: machulav/ec2-github-runner@v2
+        with:
+          mode: start
+          github-token: ${{ secrets.GH_PAT }}
+          ec2-instance-type: g6.8xlarge
           availability-zones-config: >
             [
               {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
               {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"},
               {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1C }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1C }}"}
             ]
+
+      - name: Start EC2 runner (3/5 g5.8xlarge)
+        id: start-3
+        if: ${{ steps.start-2.outcome == 'failure' && steps.start-2.outputs.ec2-instance-id == '' }}
+        continue-on-error: true
+        uses: machulav/ec2-github-runner@v2
+        with:
+          mode: start
+          github-token: ${{ secrets.GH_PAT }}
+          ec2-instance-type: g5.8xlarge
+          availability-zones-config: >
+            [
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1C }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1C }}"}
+            ]
+
+      - name: Start EC2 runner (4/5 gr6.8xlarge)
+        id: start-4
+        if: ${{ steps.start-3.outcome == 'failure' && steps.start-3.outputs.ec2-instance-id == '' }}
+        continue-on-error: true
+        uses: machulav/ec2-github-runner@v2
+        with:
+          mode: start
+          github-token: ${{ secrets.GH_PAT }}
+          ec2-instance-type: gr6.8xlarge
+          availability-zones-config: >
+            [
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"}
+            ]
+
+      - name: Start EC2 runner (5/5 g6e.4xlarge)
+        id: start-5
+        if: ${{ steps.start-4.outcome == 'failure' && steps.start-4.outputs.ec2-instance-id == '' }}
+        continue-on-error: true
+        uses: machulav/ec2-github-runner@v2
+        with:
+          mode: start
+          github-token: ${{ secrets.GH_PAT }}
+          ec2-instance-type: g6e.4xlarge
+          availability-zones-config: >
+            [
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"},
+              {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1C }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1C }}"}
+            ]
+
+      # Optional 6th fallback: g7e.4xlarge (RTX PRO 6000 Blackwell, zones 1a/1b).
+      # Enable only after checking on the AMI: nvidia-smi shows driver >= 570 and
+      # python -c "import torch;print(torch.__version__, torch.version.cuda)"
+      # shows torch >= 2.7 with CUDA >= 12.8. When enabling, also add
+      # start-6 to the job outputs above and to the check step below.
+      # - name: Start EC2 runner (6/6 g7e.4xlarge)
+      #   id: start-6
+      #   if: ${{ steps.start-5.outcome == 'failure' && steps.start-5.outputs.ec2-instance-id == '' }}
+      #   continue-on-error: true
+      #   uses: machulav/ec2-github-runner@v2
+      #   with:
+      #     mode: start
+      #     github-token: ${{ secrets.GH_PAT }}
+      #     ec2-instance-type: g7e.4xlarge
+      #     availability-zones-config: >
+      #       [
+      #         {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1A }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1A }}"},
+      #         {"imageId": "${{ vars.EC2_AMI_ID }}", "subnetId": "${{ secrets.EC2_SUBNET_ID_1B }}", "securityGroupId": "${{ secrets.EC2_SECURITY_GROUP_ID_1B }}"}
+      #       ]
+
+      # Goes through the start steps in order and takes the first one that
+      # launched an instance. Fails the job if no instance was launched at all,
+      # or if the instance was launched but its runner did not register.
+      - name: Check that an EC2 runner started
+        id: check-runner
+        env:
+          OUTCOME_1: ${{ steps.start-1.outcome }}
+          OUTCOME_2: ${{ steps.start-2.outcome }}
+          OUTCOME_3: ${{ steps.start-3.outcome }}
+          OUTCOME_4: ${{ steps.start-4.outcome }}
+          OUTCOME_5: ${{ steps.start-5.outcome }}
+          ID_1: ${{ steps.start-1.outputs.ec2-instance-id }}
+          ID_2: ${{ steps.start-2.outputs.ec2-instance-id }}
+          ID_3: ${{ steps.start-3.outputs.ec2-instance-id }}
+          ID_4: ${{ steps.start-4.outputs.ec2-instance-id }}
+          ID_5: ${{ steps.start-5.outputs.ec2-instance-id }}
+        run: |
+          TYPES=("" "gr6.4xlarge" "g6.8xlarge" "g5.8xlarge" "gr6.8xlarge" "g6e.4xlarge")
+          for i in 1 2 3 4 5; do
+            outcome_var="OUTCOME_$i"
+            id_var="ID_$i"
+            outcome="${!outcome_var}"
+            instance_id="${!id_var}"
+            echo "Step $i (${TYPES[$i]}): outcome='$outcome' instance='$instance_id'"
+            if [ -n "$instance_id" ]; then
+              echo "instance-type=${TYPES[$i]}" >> "$GITHUB_OUTPUT"
+              if [ "$outcome" != "success" ]; then
+                echo "::error title=EC2 runner not registered::${TYPES[$i]} instance $instance_id was launched but its runner did not register. stop-ec2 will terminate it."
+                exit 1
+              fi
+              AZ=$(aws ec2 describe-instances --instance-ids "$instance_id" --query "Reservations[0].Instances[0].Placement.AvailabilityZone" --output text || echo "unknown")
+              echo "::notice title=EC2 runner started::${TYPES[$i]} in $AZ ($instance_id)"
+              exit 0
+            fi
+          done
+          echo "::error title=No EC2 capacity::None of the instance types could be started in any zone (see the warnings of the start steps)."
+          exit 1
 
 
   # ============================================================================
@@ -180,6 +326,16 @@ jobs:
           python -c "import duckdb; duckdb.sql('INSTALL spatial'); duckdb.sql('LOAD spatial'); print('duckdb', duckdb.__version__, 'spatial OK')"
           echo "VIRTUAL_ENV=/home/ubuntu/.venv" >> $GITHUB_ENV
           echo "/home/ubuntu/.venv/bin" >> $GITHUB_PATH
+
+      # If CUDA does not work, OmniCloudMask silently falls back to the CPU
+      # (main_utils.check_gpu_availability) and the run takes hours. Stop here
+      # instead: nothing was processed yet, so the next run simply retries.
+      # The bf16 matrix product checks that the GPU supports bf16
+      # (inference_dtype='bf16' in main_omnicloudmask.py).
+      - name: Check GPU (instance type ${{ needs.start-ec2.outputs.instance-type }})
+        run: |
+          nvidia-smi
+          python -c "import torch; assert torch.cuda.is_available(), 'CUDA not available'; x = torch.ones(64, 64, device='cuda', dtype=torch.bfloat16); print('torch', torch.__version__, 'CUDA', torch.version.cuda, 'GPU', torch.cuda.get_device_name(0), 'bf16 test', (x @ x).sum().item())"
 
       # rerun.py always exits 0 (also with failed dates), so the steps below
       # always run. Failed dates are passed on as outputs rerun-failed /
@@ -225,11 +381,12 @@ jobs:
   # ============================================================================
   # STAGE 2c — Stop EC2 runner (always runs if EC2 was started)
   # Runs even if run-processing failed or timed out, to prevent runaway costs.
+  # Skipped when no instance was launched at all (no EC2 capacity).
   # ============================================================================
   stop-ec2:
     needs: [start-ec2, run-processing]
     runs-on: ubuntu-24.04
-    if: ${{ always() && needs.start-ec2.result != 'skipped' }}
+    if: ${{ always() && needs.start-ec2.result != 'skipped' && needs.start-ec2.outputs.ec2-instance-id != '' }}
 
     steps:
       - name: Configure AWS credentials
