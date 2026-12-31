@@ -56,6 +56,9 @@ In the VHI (`step1_processors/step1_processor_vhi.py` and `util/vhi_historic_lan
   of the 7-day window, as for the NDVI (`LST_INDEX_LIST` lists the days used)
 - historic monthly VHI: invalid pixels and days are left out of the monthly mean
 - the LST reference (2004-2020) was not recalculated
+- the daily VHI items of 2016-10-16..23 and 2018-05-08..14 (too hot LST, but below 340 K) were deleted on prod on
+  2026-12-31 and marked 'LST missing' in `tools/step0_empty_assets.csv`; the VHI percentiles interpolate over them.
+  Reprocess them once MeteoSwiss delivers the corrected LST.
 
 Open point: the LST input for 1991-2003 (MFG). When it is sorted out, its scripts go into this folder too,
 so that all LST reference data is produced from here.
