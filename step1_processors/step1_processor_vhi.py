@@ -86,6 +86,8 @@ def process_product_vhi(
     alpha = 0.5 # Weighting factor for VHI calculation (0.5 means equal weight for VCI and TCI)
     threshold_ndsi = 0 # values equal or above indicate snow
     threshold_illumination = 70 # values equal or above indicate insufficient illumination angles [°degrees]
+    lst_max_valid_kelvin = 340 # LST above this is invalid (recommendation of MeteoSwiss, 2026-12: the all-sky LST
+                               # has too hot values under clouds, to be corrected in their next version)
 
     # Environments
     os.environ['AWS_NO_SIGN_REQUEST'] = 'YES' # to access public S3 buckets without credentials
@@ -115,19 +117,36 @@ def process_product_vhi(
 
     ############################################################
     # INPUT DATA: TEMPERATURE (paths)
-    # Generate the file paths for surface downwelling longwave radiation (SDL) and surface outgoing longwave radiation (SOL) data for the specific date
-    if current_date < datetime(2024, 1, 1):
-        sdl_path = f"{config.PRODUCT_VHI['LST_current_data']}/MSG2004-2023/msg.SDL.H_ch02.lonlat_{year}{month}01000000.nc"
-        sol_path = f"{config.PRODUCT_VHI['LST_current_data']}/MSG2004-2023/msg.SOL.H_ch02.lonlat_{year}{month}01000000.nc"
-    elif current_date >= datetime(2024, 1, 1) and current_date < datetime(2026, 4, 1):
-        sdl_path = f"{config.PRODUCT_VHI['LST_current_data']}/MSG2024-2026/msg.SDL.H_ch02.lonlat_{year}{month}01000000.nc"
-        sol_path = f"{config.PRODUCT_VHI['LST_current_data']}/MSG2024-2026/msg.SOL.H_ch02.lonlat_{year}{month}01000000.nc"
-    else:
-        sdl_path = f"{config.PRODUCT_VHI['LST_current_data']}/msg.SDL.H_ch02.lonlat_{year}{month}{day}000000.nc"
-        sol_path = f"{config.PRODUCT_VHI['LST_current_data']}/msg.SOL.H_ch02.lonlat_{year}{month}{day}000000.nc"
+    # Function to get the file paths for surface downwelling longwave radiation (SDL) and
+    # surface outgoing longwave radiation (SOL) data of a date ('YYYY-MM-DD')
+    def get_lst_paths(date_str):
+        lst_date = datetime.strptime(date_str, '%Y-%m-%d')
+        lst_base = config.PRODUCT_VHI['LST_current_data']
+        y, m, dd = date_str[:4], date_str[5:7], date_str[8:10]
+        if lst_date < datetime(2024, 1, 1):
+            sdl = f"{lst_base}/MSG2004-2023/msg.SDL.H_ch02.lonlat_{y}{m}01000000.nc"
+            sol = f"{lst_base}/MSG2004-2023/msg.SOL.H_ch02.lonlat_{y}{m}01000000.nc"
+        elif lst_date < datetime(2026, 4, 1):
+            sdl = f"{lst_base}/MSG2024-2026/msg.SDL.H_ch02.lonlat_{y}{m}01000000.nc"
+            sol = f"{lst_base}/MSG2024-2026/msg.SOL.H_ch02.lonlat_{y}{m}01000000.nc"
+        else:
+            sdl = f"{lst_base}/msg.SDL.H_ch02.lonlat_{y}{m}{dd}000000.nc"
+            sol = f"{lst_base}/msg.SOL.H_ch02.lonlat_{y}{m}{dd}000000.nc"
+        return sdl, sol
 
-    # Check that both LST files exist. MeteoSwiss publishes the file for day D
-    # on D+1 (~05:15 UTC), so a missing file usually means "not yet".
+    # Function to check that both LST files of a date exist
+    def lst_files_exist(sdl, sol):
+        for lst_path in [sdl, sol]:
+            response = requests.head(lst_path, timeout=30, allow_redirects=True)
+            if response.status_code != 200:
+                return False
+        return True
+
+    sdl_path, sol_path = get_lst_paths(current_date_str)
+
+    # Check that both LST files of the current day exist. MeteoSwiss publishes the file for day D
+    # on D+1 (~05:15 UTC), so a missing file usually means "not yet". In this case there is
+    # no fallback to older days, so that the date is processed again once the file is there.
     lst_missing = []
     for lst_path in [sdl_path, sol_path]:
         response = requests.head(lst_path, timeout=30, allow_redirects=True)
@@ -659,103 +678,166 @@ def process_product_vhi(
         return ds_output
 
     
-    with xr.open_dataset(sdl_path, engine='h5netcdf') as ds_sdl, \
-         xr.open_dataset(sol_path, engine='h5netcdf') as ds_sol:
+    # LST of the current day at 11:00 UTC. Pixels without a valid value (missing satellite image,
+    # or above lst_max_valid_kelvin) are filled with the newest valid value of the previous days
+    # in the time window, as for the NDVI. All MSG files have the same lat/lon grid, so the days
+    # are combined on this grid and resampled once.
+    lst_combined = None
+    lst_lat = None
+    lst_lon = None
+    LST_dates_used = []
 
-        ds_11am = calc_LST_for_date(ds_sol, ds_sdl, current_date_str, aggregation='hour', hour=11)
-        if ds_11am is None:
-            print(f"LST file found, but no data for {current_date_str}")
-            if not main_utils.is_date_in_empty_asset_list(product_name, current_date_str):
-                write_asset_as_empty(product_name, current_date_str, 'LST missing')
-            return f"VHI: LST data missing for {current_date_str}, written to empty asset list."
+    for lst_date_str in reversed(date_strings):  # newest first, starting with the current day
+        if lst_date_str == current_date_str:
+            day_sdl_path, day_sol_path = sdl_path, sol_path  # already checked above
+        else:
+            day_sdl_path, day_sol_path = get_lst_paths(lst_date_str)
+            if not lst_files_exist(day_sdl_path, day_sol_path):
+                print(f"LST files missing for {lst_date_str}, day skipped")
+                continue
 
-        LST_index_list = f'MSG_METEOSWISS_ALLSKY_mosaic_{current_date_str}T11000000_bands-1721m'
-        LST_scene_count = 1
+        with xr.open_dataset(day_sdl_path, engine='h5netcdf') as ds_sdl, \
+             xr.open_dataset(day_sol_path, engine='h5netcdf') as ds_sol:
+            ds_day = calc_LST_for_date(ds_sol, ds_sdl, lst_date_str, aggregation='hour', hour=11)
+            if ds_day is None:
+                continue
+            lst_day = ds_day['LST_hour11'].values.astype(np.float32)
+            day_lat = ds_day.lat.values
+            day_lon = ds_day.lon.values
 
-        # Function to resample LST data from lat/lon grid to match Sentinel-2 10m grid in EPSG:2056
-        def resample_lst_to_s2_grid(ds_lst, var_name, target_transform, target_shape, target_crs='EPSG:2056'):
-            """
-            Resample LST data from lat/lon grid to match Sentinel-2 10m grid in EPSG:2056.
-            
-            Parameters:
-            -----------
-            ds_lst : xarray.Dataset
-                LST dataset with lat/lon coordinates
-            var_name : str
-                Name of the LST variable to resample (e.g., 'LST_mean', 'LST_max', 'LST_hour11')
-            target_transform : affine.Affine
-                Target transform from Sentinel-2 10m grid
-            target_shape : tuple
-                Target shape (height, width) from Sentinel-2 10m grid
-            target_crs : str
-                Target CRS (default: 'EPSG:2056')
-            
-            Returns:
-            --------
-            numpy.ndarray
-                Resampled LST array on 10m grid
-            """
-            # Extract LST data
-            lst_data = ds_lst[var_name].values
-            
-            # Get lat/lon coordinates
-            lats = ds_lst.lat.values
-            lons = ds_lst.lon.values
-            
-            # Determine if coordinates are ascending or descending
-            lat_ascending = lats[1] > lats[0] if len(lats) > 1 else False
-            lon_ascending = lons[1] > lons[0] if len(lons) > 1 else False
-            
-            # Calculate pixel resolution (always positive)
-            lat_res = abs(lats[1] - lats[0]) if len(lats) > 1 else abs(lats[-1] - lats[-2])
-            lon_res = abs(lons[1] - lons[0]) if len(lons) > 1 else abs(lons[-1] - lons[-2])
-            
-            # Get the top-left corner coordinates
-            # For latitude: if descending (typical), use first value; if ascending, use last value
-            # For longitude: if ascending (typical), use first value; if descending, use last value
-            top_lat = lats[0] if not lat_ascending else lats[-1]
-            left_lon = lons[0] if lon_ascending else lons[-1]
-            
-            # Create affine transform for source (LST in lat/lon)
-            # The transform should point to the top-left corner and use negative lat_res
-            src_transform = Affine.translation(left_lon - lon_res/2, top_lat + lat_res/2) * Affine.scale(lon_res, -lat_res)
-            
-            # Flip data if needed to match standard rasterio orientation (top-to-bottom, left-to-right)
-            if not lat_ascending:
-                # Data is already top-to-bottom, just ensure it's correct
-                lst_data_oriented = lst_data
-            else:
-                # Flip vertically to go from bottom-to-top to top-to-bottom
-                lst_data_oriented = np.flipud(lst_data)
-            
-            if not lon_ascending:
-                # Flip horizontally to go from right-to-left to left-to-right
-                lst_data_oriented = np.fliplr(lst_data_oriented)
-            
-            # Prepare output array
-            lst_resampled = np.empty(target_shape, dtype=np.float32)
-            
-            # Reproject from EPSG:4326 (lat/lon) to EPSG:2056 (Swiss grid)
-            reproject(
-                source=lst_data_oriented.astype(np.float32),
-                destination=lst_resampled,
-                src_transform=src_transform,
-                src_crs='EPSG:4326',
-                dst_transform=target_transform,
-                dst_crs=target_crs,
-                resampling=Resampling.nearest,
-                src_nodata=np.nan,
-                dst_nodata=np.nan
-            )
-            
-            return lst_resampled
+        # Values above the threshold are invalid
+        too_hot = lst_day > lst_max_valid_kelvin
+        lst_day[too_hot] = np.nan
+        valid_count = int(np.sum(np.isfinite(lst_day)))
+        print(f"LST {lst_date_str} 11:00 UTC: {valid_count} of {lst_day.size} pixels valid, "
+              f"{int(np.sum(too_hot))} pixels above {lst_max_valid_kelvin} K set invalid")
+        if valid_count == 0:
+            continue
 
-        # Use it after calculating LST
-        lst_11am_10m = resample_lst_to_s2_grid(ds_11am, 'LST_hour11', target_transform, target_shape)
+        if lst_combined is None:
+            lst_combined = lst_day
+            lst_lat = day_lat
+            lst_lon = day_lon
+            LST_dates_used.append(lst_date_str)
+        else:
+            if lst_day.shape != lst_combined.shape:
+                print(f"LST grid of {lst_date_str} differs from {LST_dates_used[0]}, day skipped")
+                continue
+            # Only fill pixels that are still NaN in the combined array
+            pixels_to_fill = np.isnan(lst_combined) & np.isfinite(lst_day)
+            if not np.any(pixels_to_fill):
+                continue
+            np.copyto(lst_combined, lst_day, where=pixels_to_fill)
+            LST_dates_used.append(lst_date_str)
+            print(f"- {int(np.sum(pixels_to_fill))} pixels filled with the LST of {lst_date_str}")
 
-        # Extract the data arrays and convert from Kelvin to Celsius
-        lst_11am = lst_11am_10m - 273.15
-        print(f'Calculated LST (using the aggregation method "{lst_aggregation}")')
+        # Stop early if no NaN pixels remain
+        if not np.any(np.isnan(lst_combined)):
+            break
+
+    if lst_combined is None:
+        print(f"LST file found, but no valid 11:00 UTC values in the time window of {current_date_str}")
+        if not main_utils.is_date_in_empty_asset_list(product_name, current_date_str):
+            write_asset_as_empty(product_name, current_date_str, 'LST missing')
+        return f"VHI: LST data missing for {current_date_str}, written to empty asset list."
+
+    if np.any(np.isnan(lst_combined)):
+        print(f"- {int(np.sum(np.isnan(lst_combined)))} LST pixels still without a value after the time window")
+
+    LST_index_list = ','.join(f'MSG_METEOSWISS_ALLSKY_mosaic_{d}T11000000_bands-1721m' for d in LST_dates_used)
+    LST_scene_count = len(LST_dates_used)
+    print(f'Combined LST from {LST_scene_count} day(s), newest value takes priority: {", ".join(LST_dates_used)}')
+
+    ds_11am = xr.Dataset(
+        data_vars={'LST_hour11': (('lat', 'lon'), lst_combined)},
+        coords={'lat': lst_lat, 'lon': lst_lon}
+    )
+    del lst_combined
+
+    # Function to resample LST data from lat/lon grid to match Sentinel-2 10m grid in EPSG:2056
+    def resample_lst_to_s2_grid(ds_lst, var_name, target_transform, target_shape, target_crs='EPSG:2056'):
+        """
+        Resample LST data from lat/lon grid to match Sentinel-2 10m grid in EPSG:2056.
+        
+        Parameters:
+        -----------
+        ds_lst : xarray.Dataset
+            LST dataset with lat/lon coordinates
+        var_name : str
+            Name of the LST variable to resample (e.g., 'LST_mean', 'LST_max', 'LST_hour11')
+        target_transform : affine.Affine
+            Target transform from Sentinel-2 10m grid
+        target_shape : tuple
+            Target shape (height, width) from Sentinel-2 10m grid
+        target_crs : str
+            Target CRS (default: 'EPSG:2056')
+        
+        Returns:
+        --------
+        numpy.ndarray
+            Resampled LST array on 10m grid
+        """
+        # Extract LST data
+        lst_data = ds_lst[var_name].values
+        
+        # Get lat/lon coordinates
+        lats = ds_lst.lat.values
+        lons = ds_lst.lon.values
+        
+        # Determine if coordinates are ascending or descending
+        lat_ascending = lats[1] > lats[0] if len(lats) > 1 else False
+        lon_ascending = lons[1] > lons[0] if len(lons) > 1 else False
+        
+        # Calculate pixel resolution (always positive)
+        lat_res = abs(lats[1] - lats[0]) if len(lats) > 1 else abs(lats[-1] - lats[-2])
+        lon_res = abs(lons[1] - lons[0]) if len(lons) > 1 else abs(lons[-1] - lons[-2])
+        
+        # Get the top-left corner coordinates
+        # For latitude: if descending (typical), use first value; if ascending, use last value
+        # For longitude: if ascending (typical), use first value; if descending, use last value
+        top_lat = lats[0] if not lat_ascending else lats[-1]
+        left_lon = lons[0] if lon_ascending else lons[-1]
+        
+        # Create affine transform for source (LST in lat/lon)
+        # The transform should point to the top-left corner and use negative lat_res
+        src_transform = Affine.translation(left_lon - lon_res/2, top_lat + lat_res/2) * Affine.scale(lon_res, -lat_res)
+        
+        # Flip data if needed to match standard rasterio orientation (top-to-bottom, left-to-right)
+        if not lat_ascending:
+            # Data is already top-to-bottom, just ensure it's correct
+            lst_data_oriented = lst_data
+        else:
+            # Flip vertically to go from bottom-to-top to top-to-bottom
+            lst_data_oriented = np.flipud(lst_data)
+        
+        if not lon_ascending:
+            # Flip horizontally to go from right-to-left to left-to-right
+            lst_data_oriented = np.fliplr(lst_data_oriented)
+        
+        # Prepare output array
+        lst_resampled = np.empty(target_shape, dtype=np.float32)
+        
+        # Reproject from EPSG:4326 (lat/lon) to EPSG:2056 (Swiss grid)
+        reproject(
+            source=lst_data_oriented.astype(np.float32),
+            destination=lst_resampled,
+            src_transform=src_transform,
+            src_crs='EPSG:4326',
+            dst_transform=target_transform,
+            dst_crs=target_crs,
+            resampling=Resampling.nearest,
+            src_nodata=np.nan,
+            dst_nodata=np.nan
+        )
+        
+        return lst_resampled
+
+    # Use it after calculating LST
+    lst_11am_10m = resample_lst_to_s2_grid(ds_11am, 'LST_hour11', target_transform, target_shape)
+
+    # Extract the data arrays and convert from Kelvin to Celsius
+    lst_11am = lst_11am_10m - 273.15
+    print(f'Calculated LST (using the aggregation method "{lst_aggregation}")')
 
     ##############################
     # INPUT DATA: REFERENCE LST

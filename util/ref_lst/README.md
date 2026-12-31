@@ -30,5 +30,32 @@ Output in `util/ref_lst/output/lst_inspect/YYYY-MM/` (git-ignored):
 
 The monthly SDL and SOL files (MFG before 2004, MSG from 2004) are downloaded once to `local_assets/LST_SOURCE`.
 
+## Scan all days
+
+`LST_scan.py` reads only the 11:00 UTC fields of all SDL and SOL files (1991 until two days ago) over HTTP and
+lists every day with implausible, borderline ("check") or missing LST, with the links to its SDL and SOL files.
+
+    python util/ref_lst/LST_scan.py
+
+Output in `util/ref_lst/output/lst_scan/` (git-ignored): `LST_scan_all_days.csv` and `LST_scan_flagged_days.csv`.
+
+## Known problems of the LST input and how the VHI handles them
+
+Answer of MeteoSwiss (2026-12) to the scan results:
+
+- **Too hot LST** (e.g. 2006-12-12..21, 2016-10-16..23, 2018-05-08..14): appears under cloudy conditions and will be
+  corrected in their next version (2027/2028). Until then, LST above **340 K** is to be treated as invalid.
+  This removes 2006-12-13..18 completely, but only 0-0.5 % of the pixels in 2016-10 and 2018-05.
+- **Missing hours** (whole field is fill value): satellite failures and planned EUMETSAT maintenance, which usually
+  starts around 09:00 UTC, hence the gaps at 10-11 UTC. Confirmed as instrument failures after 2014.
+
+In the VHI (`step1_processors/step1_processor_vhi.py` and `util/vhi_historic_landsat_monthly`):
+
+- pixels above 340 K are set invalid (`lst_max_valid_kelvin`)
+- daily VHI: pixels without a valid 11:00 LST are filled with the newest valid value of the previous days
+  of the 7-day window, as for the NDVI (`LST_INDEX_LIST` lists the days used)
+- historic monthly VHI: invalid pixels and days are left out of the monthly mean
+- the LST reference (2004-2020) was not recalculated
+
 Open point: the LST input for 1991-2003 (MFG). When it is sorted out, its scripts go into this folder too,
 so that all LST reference data is produced from here.

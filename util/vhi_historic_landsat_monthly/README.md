@@ -30,3 +30,6 @@ LST input (MeteoSwiss, data.geo.admin.ch/ch.meteoschweiz.landoberflaechentempera
 
 - 1991-2003: MFG, `MFG1991-2005/mfg.{SDL|SOL}.H_ch05h.lonlat_YYYYMM01000000.nc`, 0.05° grid, LST reference `LST_reference_ch05`
 - 2004-2015: MSG, `MSG2004-2023/msg.{SDL|SOL}.H_ch02.lonlat_YYYYMM01000000.nc`, 0.02° grid, LST reference `LST_reference_ch02`
+
+The monthly LST is the mean of the daily 11:00 UTC LST. Pixels above 340 K are invalid (MeteoSwiss recommendation,
+see `util/ref_lst/README.md`) and are left out of the mean; days without any valid pixel are left out.

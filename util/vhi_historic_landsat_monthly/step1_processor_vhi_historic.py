@@ -74,6 +74,7 @@ alpha = 0.5  # weighting factor for the VHI (0.5 means equal weight for VCI and 
 vhi_version = "v200"
 ref_ndvi_nodata = 255  # NoData value in the reference NDVI statistics
 lst_hour = 11  # the LST of every day is taken at 11:00 UTC, as for the daily VHI
+lst_max_valid_kelvin = 340  # LST above this is invalid (recommendation of MeteoSwiss, 2026-12), as for the daily VHI
 first_msg_year = 2004  # MSG LST from 2004, before that MFG (1991-2003)
 warnregions = "assets/warnregionen_vhi_2056.shp"  # same file as for the daily VHI
 expected_asset_count = 10  # 2 COGs, 6 warnregion files, metadata, thumbnail
@@ -257,6 +258,14 @@ def load_monthly_lst(year, month):
                 print(f"  no LST at {target_time:%Y-%m-%d %H:%M}, day left out")
                 continue
             lst = ((sol.values - (1 - emissivity) * sdl.values) / boltzmann / emissivity) ** (1 / 4)
+            # Values above the threshold are invalid
+            too_hot = lst > lst_max_valid_kelvin
+            if np.any(too_hot):
+                print(f"  {target_time:%Y-%m-%d}: {int(np.sum(too_hot))} pixels above {lst_max_valid_kelvin} K set invalid")
+            lst[too_hot] = np.nan
+            if not np.any(np.isfinite(lst)):
+                print(f"  no valid LST at {target_time:%Y-%m-%d %H:%M}, day left out")
+                continue
             daily_lst.append(lst)
             days_used.append(f"{target_time:%Y-%m-%dT%H%M%S}")
         lat = ds_sol.lat.values
