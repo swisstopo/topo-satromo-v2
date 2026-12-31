@@ -553,11 +553,19 @@ ch.swisstopo.swisseo_s2-sr_v200,2016-10-11,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-13,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-14,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-16,Tile upload incomplete
+ch.swisstopo.swisseo_vhi_v200,2016-10-16,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-17,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-10-17,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-18,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-10-18,LST missing
+ch.swisstopo.swisseo_vhi_v200,2016-10-19,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-20,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-10-20,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-21,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-10-21,LST missing
+ch.swisstopo.swisseo_vhi_v200,2016-10-22,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-23,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2016-10-23,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-24,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-25,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2016-10-26,Tile upload incomplete
@@ -838,9 +846,16 @@ ch.swisstopo.swisseo_s2-sr_v200,2018-05-01,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-03,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-04,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-06,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2018-05-08,LST missing
+ch.swisstopo.swisseo_vhi_v200,2018-05-09,LST missing
+ch.swisstopo.swisseo_vhi_v200,2018-05-10,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-11,No candidate scene
+ch.swisstopo.swisseo_vhi_v200,2018-05-11,LST missing
+ch.swisstopo.swisseo_vhi_v200,2018-05-12,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-13,cloudy
+ch.swisstopo.swisseo_vhi_v200,2018-05-13,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-14,cloudy
+ch.swisstopo.swisseo_vhi_v200,2018-05-14,LST missing
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-16,No candidate scene
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-19,cloudy
 ch.swisstopo.swisseo_s2-sr_v200,2018-05-21,No candidate scene
